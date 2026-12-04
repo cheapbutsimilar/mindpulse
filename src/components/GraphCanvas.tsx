@@ -2,13 +2,19 @@ import { type RefObject, useCallback, useEffect, useImperativeHandle, useRef, us
 import { GraphScene, type SceneNode } from "../graph/scene";
 import {
   type Camera,
+  type Insets,
+  NO_INSETS,
   type Point,
-  fitTo,
+  approach,
+  cameraSettled,
+  fitWithin,
   nearestInDirection,
   panBy,
+  reframe,
   screenToWorld,
   zoomAt,
 } from "../render/camera";
+import { CAMERA_HALF_LIFE_MS } from "../render/motion";
 import { type GraphRenderer, type ViewState, createRenderer } from "../render/renderer";
 import { KIND_LABEL, type Theme, readTheme } from "../render/theme";
 import type { SessionState } from "../state/session";
@@ -26,9 +32,12 @@ interface Props {
   ref: RefObject<GraphCanvasHandle | null>;
   session: SessionState;
   selectedId: number | null;
-  related: ReadonlySet<number> | null;
   searchHits: ReadonlySet<number> | null;
   reducedMotion: boolean;
+  /** Screen space covered by the floating panels; the graph is kept clear of it. */
+  insets?: Insets;
+  /** Changes when the colour theme does, so the canvas reads the tokens again. */
+  themeKey?: string;
   onSelect(id: number | null): void;
   onPinChange(id: number, pinned: boolean): void;
 }
@@ -40,6 +49,14 @@ const ARROWS: Record<string, Point> = {
   ArrowDown: { x: 0, y: 1 },
   ArrowUp: { x: 0, y: -1 },
 };
+
+/** Frame timing, filled in when the page is opened with `?debug` (main.tsx). */
+interface DebugStats {
+  frames: number;
+  workMs: number;
+  maxMs: number;
+  nodes: number;
+}
 
 interface PointerState {
   x: number;
@@ -59,9 +76,10 @@ export function GraphCanvas({
   ref,
   session,
   selectedId,
-  related,
   searchHits,
   reducedMotion,
+  insets = NO_INSETS,
+  themeKey = "auto",
   onSelect,
   onPinChange,
 }: Props) {
@@ -73,11 +91,14 @@ export function GraphCanvas({
   const viewportRef = useRef({ width: 0, height: 0 });
   /** Follow the graph until the user pans or zooms. */
   const followRef = useRef(true);
+  const insetsRef = useRef(insets);
+  /** Where the camera is heading after a reframe, when it is not following. */
+  const glideRef = useRef<Camera | null>(null);
   const rafRef = useRef<number | null>(null);
   const lastFrameRef = useRef(0);
   const dirtyRef = useRef(true);
   const gestureRef = useRef<Gesture>({ pointers: new Map(), dragNode: null, moved: false, pinchDistance: 0 });
-  const viewRef = useRef({ selectedId, related, searchHits, hoverId: null as number | null, focusId: null as number | null });
+  const viewRef = useRef({ selectedId, searchHits, hoverId: null as number | null, focusId: null as number | null });
 
   const [focusId, setFocusId] = useState<number | null>(null);
   const [cursor, setCursor] = useState<"default" | "pointer" | "grabbing">("default");
@@ -101,22 +122,23 @@ export function GraphCanvas({
       const started = performance.now();
       scene.advance(dt);
 
+      // Camera: follow the whole graph, or glide to where a reframe sent it (§6.3).
       let cameraMoving = false;
+      let target: Camera | null = glideRef.current;
       if (followRef.current && scene.nodes.size > 0) {
-        const target = fitTo(
-          scene.list().map((n) => ({ x: n.x, y: n.y, r: n.radius + 24 })),
+        const narrow = viewport.width <= 720;
+        target = fitWithin(
+          scene.list().map((n) => ({ x: n.x, y: n.y, r: n.radius + (narrow ? 26 : 30) })),
           viewport,
+          insetsRef.current,
+          narrow ? 12 : 28,
         );
-        const camera = cameraRef.current;
-        const ease = scene.reducedMotion ? 1 : 0.08;
-        const next = {
-          x: camera.x + (target.x - camera.x) * ease,
-          y: camera.y + (target.y - camera.y) * ease,
-          k: camera.k + (target.k - camera.k) * ease,
-        };
-        cameraMoving =
-          Math.abs(next.x - target.x) > 0.3 || Math.abs(next.y - target.y) > 0.3 || Math.abs(next.k - target.k) > 0.002;
+      }
+      if (target) {
+        const next = approach(cameraRef.current, target, dt, scene.reducedMotion ? 0 : CAMERA_HALF_LIFE_MS);
+        cameraMoving = !cameraSettled(next, target);
         cameraRef.current = cameraMoving ? next : target;
+        if (!cameraMoving) glideRef.current = null;
       }
 
       const view: ViewState = {
@@ -126,17 +148,19 @@ export function GraphCanvas({
         theme,
         ...viewRef.current,
       };
-      renderer.draw(scene, view);
       dirtyRef.current = false;
+      const labelsMoving = renderer.draw(scene, view);
 
-      const debug = (window as unknown as { __mindpulse?: { frames: number; workMs: number; nodes: number } }).__mindpulse;
+      const debug = (window as unknown as { __mindpulse?: DebugStats }).__mindpulse;
       if (debug) {
+        const work = performance.now() - started;
         debug.frames += 1;
-        debug.workMs += performance.now() - started;
+        debug.workMs += work;
+        debug.maxMs = Math.max(debug.maxMs, work);
         debug.nodes = scene.nodes.size;
       }
 
-      if (scene.isActive() || cameraMoving || dirtyRef.current) {
+      if (scene.isActive() || cameraMoving || labelsMoving || dirtyRef.current) {
         rafRef.current = requestAnimationFrame(frame);
       }
     },
@@ -170,11 +194,13 @@ export function GraphCanvas({
     resize();
 
     const scheme = window.matchMedia("(prefers-color-scheme: dark)");
+    const coarse = window.matchMedia("(pointer: coarse)");
     const onScheme = () => {
       themeRef.current = readTheme(canvas);
       wake();
     };
     scheme.addEventListener("change", onScheme);
+    coarse.addEventListener("change", onScheme);
 
     // React registers wheel listeners as passive; zooming must cancel scrolling.
     const onWheel = (event: WheelEvent) => {
@@ -182,6 +208,7 @@ export function GraphCanvas({
       const rect = canvas.getBoundingClientRect();
       const point = { x: event.clientX - rect.left, y: event.clientY - rect.top };
       followRef.current = false;
+      glideRef.current = null;
       cameraRef.current = zoomAt(cameraRef.current, point, Math.exp(-event.deltaY * 0.0015), viewportRef.current);
       wake();
     };
@@ -190,6 +217,7 @@ export function GraphCanvas({
     return () => {
       observer.disconnect();
       scheme.removeEventListener("change", onScheme);
+      coarse.removeEventListener("change", onScheme);
       canvas.removeEventListener("wheel", onWheel);
       if (rafRef.current !== null) cancelAnimationFrame(rafRef.current);
       rafRef.current = null;
@@ -204,20 +232,45 @@ export function GraphCanvas({
     scene.reducedMotion = reducedMotion;
   }, [scene, reducedMotion]);
 
+  // The theme button changed the tokens: read them again.
+  useEffect(() => {
+    if (canvasRef.current) themeRef.current = readTheme(canvasRef.current);
+    wake();
+  }, [themeKey, wake]);
+
+  // A panel opened or closed. Following: the next frame fits the new free
+  // area. Otherwise keep the user's zoom and slide by the shift of its centre.
+  useEffect(() => {
+    const previous = insetsRef.current;
+    insetsRef.current = insets;
+    if (!followRef.current) {
+      glideRef.current = reframe(glideRef.current ?? cameraRef.current, previous, insets);
+    }
+    wake();
+  }, [insets, wake]);
+
   useEffect(() => {
     if (session.chunks.length === 0) {
       scene.reset();
       followRef.current = true;
+      glideRef.current = null;
       cameraRef.current = { x: 0, y: 0, k: 1 };
     }
     scene.sync(session);
     wake();
   }, [scene, session, wake]);
 
-  useEffect(() => {
-    viewRef.current = { ...viewRef.current, selectedId, related, searchHits, focusId };
+  const applyHighlight = useCallback(() => {
+    const { hoverId, selectedId: selected, searchHits: hits, focusId: focused } = viewRef.current;
+    // Keyboard focus highlights like hover does.
+    scene.setHighlight({ hoverId: hoverId ?? focused, selectedId: selected, searchHits: hits });
     wake();
-  }, [selectedId, related, searchHits, focusId, wake]);
+  }, [scene, wake]);
+
+  useEffect(() => {
+    viewRef.current = { ...viewRef.current, selectedId, searchHits, focusId };
+    applyHighlight();
+  }, [selectedId, searchHits, focusId, applyHighlight]);
 
   const describe = useCallback(
     (id: number) => {
@@ -233,6 +286,7 @@ export function GraphCanvas({
     () => ({
       fit() {
         followRef.current = true;
+        glideRef.current = null;
         wake();
       },
       togglePin(id) {
@@ -294,7 +348,7 @@ export function GraphCanvas({
       if (hover !== viewRef.current.hoverId) {
         viewRef.current = { ...viewRef.current, hoverId: hover };
         setCursor(hover === null ? "default" : "pointer");
-        wake();
+        applyHighlight();
       }
       return;
     }
@@ -311,6 +365,7 @@ export function GraphCanvas({
       const middle = { x: (a!.x + b!.x) / 2, y: (a!.y + b!.y) / 2 };
       if (gesture.pinchDistance > 0) {
         followRef.current = false;
+        glideRef.current = null;
         let camera = zoomAt(cameraRef.current, middle, distance / gesture.pinchDistance, viewportRef.current);
         camera = panBy(camera, dx / 2, dy / 2);
         cameraRef.current = camera;
@@ -330,6 +385,7 @@ export function GraphCanvas({
       scene.kick();
     } else if (gesture.moved) {
       followRef.current = false;
+      glideRef.current = null;
       cameraRef.current = panBy(cameraRef.current, dx, dy);
     }
     wake();
@@ -353,7 +409,7 @@ export function GraphCanvas({
   const onPointerLeave = () => {
     if (viewRef.current.hoverId !== null) {
       viewRef.current = { ...viewRef.current, hoverId: null };
-      wake();
+      applyHighlight();
     }
   };
 
@@ -397,16 +453,19 @@ export function GraphCanvas({
       case "+":
       case "=":
         followRef.current = false;
+        glideRef.current = null;
         cameraRef.current = zoomAt(cameraRef.current, centre, 1.2, viewportRef.current);
         wake();
         break;
       case "-":
         followRef.current = false;
+        glideRef.current = null;
         cameraRef.current = zoomAt(cameraRef.current, centre, 1 / 1.2, viewportRef.current);
         wake();
         break;
       case "0":
         followRef.current = true;
+        glideRef.current = null;
         wake();
         break;
       case "p":

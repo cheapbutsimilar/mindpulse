@@ -13,8 +13,6 @@ export interface ViewState {
   hoverId: number | null;
   /** Node with keyboard focus. */
   focusId: number | null;
-  /** Nodes to keep at full strength while a node is selected. */
-  related: ReadonlySet<number> | null;
   /** Nodes matching the search field, or null when the field is empty. */
   searchHits: ReadonlySet<number> | null;
 }
@@ -25,7 +23,8 @@ export interface ViewState {
  */
 export interface GraphRenderer {
   readonly backend: RendererBackend;
-  draw(scene: GraphScene, view: ViewState): void;
+  /** Draw one frame. Returns true while the renderer itself is still animating (label fades). */
+  draw(scene: GraphScene, view: ViewState): boolean;
   destroy(): void;
 }
 
