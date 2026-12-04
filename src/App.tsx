@@ -1,12 +1,35 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { type CSSProperties, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { GraphCanvas, type GraphCanvasHandle } from "./components/GraphCanvas";
-import { ChevronIcon, FitIcon, PauseIcon, PlayIcon, RestartIcon, SearchIcon } from "./components/Icons";
+import {
+  AutoThemeIcon,
+  ChevronIcon,
+  EdgeSample,
+  FitIcon,
+  KindBadge,
+  MoonIcon,
+  PanelIcon,
+  PauseIcon,
+  PlayIcon,
+  RestartIcon,
+  SearchIcon,
+  SunIcon,
+} from "./components/Icons";
 import { NodeDetail } from "./components/NodeDetail";
 import { TranscriptPanel } from "./components/TranscriptPanel";
-import { KIND_CSS_VAR, KIND_LABEL } from "./render/theme";
-import { formatClock, initialState, neighbours, searchNodes, sessionReducer } from "./state/session";
+import { chromeInsets, isNarrow } from "./layout/insets";
+import {
+  KIND_CSS_VAR,
+  KIND_LABEL,
+  THEME_LABEL,
+  type ThemeChoice,
+  applyTheme,
+  nextTheme,
+  readLayout,
+  storedTheme,
+} from "./render/theme";
+import { formatClock, initialState, searchNodes, sessionReducer } from "./state/session";
 import { type Transport, type TransportHandlers, createTransport } from "./transport";
-import type { NodeKind, SessionStatus, SourceInfo } from "./types";
+import type { EdgeKind, GraphNode, NodeKind, SessionStatus, SourceInfo } from "./types";
 
 const STATUS_TEXT: Record<SessionStatus, string> = {
   idle: "준비 중",
@@ -16,6 +39,18 @@ const STATUS_TEXT: Record<SessionStatus, string> = {
 };
 
 const KIND_ORDER: NodeKind[] = ["Topic", "Decision", "Action", "Question", "Risk"];
+const EDGE_LEGEND: [EdgeKind, string][] = [
+  ["Supports", "뒷받침"],
+  ["Relates", "관련"],
+  ["Contradicts", "반대"],
+];
+const THEME_ICON: Record<ThemeChoice, () => React.JSX.Element> = {
+  auto: AutoThemeIcon,
+  light: SunIcon,
+  dark: MoonIcon,
+};
+/** `--m-panel-out`: how long a closing panel stays mounted. */
+const PANEL_OUT_MS = 180;
 
 function useMediaQuery(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
@@ -28,6 +63,32 @@ function useMediaQuery(query: string): boolean {
   return matches;
 }
 
+function useWindowWidth(): number {
+  const [width, setWidth] = useState(() => window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  return width;
+}
+
+/**
+ * Keeps the last value around for `exitMs` after it goes away, so that a
+ * panel can play its closing animation before it unmounts.
+ */
+function usePresence<T>(value: T | undefined, exitMs: number): { shown: T | undefined; leaving: boolean } {
+  const [last, setLast] = useState(value);
+  const gone = value === undefined;
+  if (!gone && value !== last) setLast(value);
+  useEffect(() => {
+    if (!gone) return;
+    const timer = window.setTimeout(() => setLast(undefined), exitMs);
+    return () => window.clearTimeout(timer);
+  }, [gone, exitMs]);
+  return { shown: gone ? last : value, leaving: gone && last !== undefined };
+}
+
 export function App() {
   const [session, dispatch] = useReducer(sessionReducer, initialState);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -37,12 +98,16 @@ export function App() {
   const [sources, setSources] = useState<SourceInfo[]>([]);
   const [transportKind, setTransportKind] = useState<Transport["kind"] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [sheetOpen, setSheetOpen] = useState(false);
+  const [theme, setTheme] = useState<ThemeChoice>(storedTheme);
 
   const transportRef = useRef<Transport | null>(null);
   const canvasRef = useRef<GraphCanvasHandle | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
+  const width = useWindowWidth();
+  const narrow = isNarrow(width);
+  // A side panel on a wide window starts open; a bottom sheet starts collapsed.
+  const [transcriptOpen, setTranscriptOpen] = useState(() => !isNarrow(window.innerWidth));
 
   const handlers = useMemo<TransportHandlers>(
     () => ({
@@ -85,6 +150,13 @@ export function App() {
     void transportRef.current?.start(handlers);
   }, [handlers]);
 
+  const cycleTheme = useCallback(() => {
+    const next = nextTheme(theme);
+    // Before the state update, so the canvas reads the new tokens when it re-renders.
+    applyTheme(next);
+    setTheme(next);
+  }, [theme]);
+
   // Global shortcuts: "/" focuses search, Space toggles pause.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -114,18 +186,20 @@ export function App() {
     (id: number | null) => {
       setSelectedId(id);
       const first = id === null ? undefined : session.nodes[id]?.transcript_refs[0];
-      if (first !== undefined) {
-        setScrollTo((prev) => ({ chunkId: first, token: (prev?.token ?? 0) + 1 }));
-        setSheetOpen(true);
-      }
+      if (first !== undefined) setScrollTo((prev) => ({ chunkId: first, token: (prev?.token ?? 0) + 1 }));
     },
     [session.nodes],
   );
 
-  const showChunk = useCallback((chunkId: number) => {
-    setScrollTo((prev) => ({ chunkId, token: (prev?.token ?? 0) + 1 }));
-    setSheetOpen(true);
-  }, []);
+  const showChunk = useCallback(
+    (chunkId: number) => {
+      setScrollTo((prev) => ({ chunkId, token: (prev?.token ?? 0) + 1 }));
+      setTranscriptOpen(true);
+      // On a phone the detail sheet covers the transcript: step out of it.
+      if (narrow) setSelectedId(null);
+    },
+    [narrow],
+  );
 
   const onPinChange = useCallback((id: number, isPinned: boolean) => {
     setPinned((prev) => {
@@ -136,37 +210,67 @@ export function App() {
     });
   }, []);
 
-  const related = useMemo(
-    () => (selectedId === null ? null : neighbours(session.edges, selectedId)),
-    [session.edges, selectedId],
-  );
   const searchHits = useMemo(
     () => (query.trim() ? searchNodes(session.nodes, query) : null),
     [session.nodes, query],
   );
   const highlighted = useMemo(() => new Set(selected?.transcript_refs ?? []), [selected]);
 
+  // Where the floating chrome is, for the canvas camera (DESIGN.md §6.3).
+  const layout = useMemo(() => readLayout(document.documentElement), [narrow]); // eslint-disable-line react-hooks/exhaustive-deps -- --gap changes at the narrow breakpoint
+  const detailOpen = selected !== undefined;
+  const insets = useMemo(
+    () => chromeInsets(layout, { width, transcriptOpen, detailOpen }),
+    [layout, width, transcriptOpen, detailOpen],
+  );
+  const detail = usePresence<GraphNode>(selected, reducedMotion ? 0 : PANEL_OUT_MS);
+
   const nodeCount = Object.keys(session.nodes).length;
   const canToggle = session.status === "running" || session.status === "paused";
   const others = sources.filter((s) => s.id !== "simulated");
+  const lastChunk = session.chunks[session.chunks.length - 1];
+  const ThemeIcon = THEME_ICON[theme];
+
+  const shifts = {
+    "--shift-left": `${insets.left - layout.gap}px`,
+    "--shift-right": `${insets.right - layout.gap}px`,
+  } as CSSProperties;
 
   return (
-    <div className="app">
-      <header className="toolbar">
-        <h1 className="brand">MindPulse</h1>
-        <p className="status" aria-live="polite">
-          <span>{STATUS_TEXT[session.status]}</span>
-          <time className="mono">{formatClock(session.elapsedMs)}</time>
-        </p>
+    <div className="app" style={shifts}>
+      <section className="stage" aria-label="마인드맵">
+        <GraphCanvas
+          ref={canvasRef}
+          session={session}
+          selectedId={selectedId}
+          searchHits={searchHits}
+          reducedMotion={reducedMotion}
+          insets={insets}
+          themeKey={theme}
+          onSelect={select}
+          onPinChange={onPinChange}
+        />
+        {nodeCount === 0 && <p className="stage-empty">{error ?? "회의가 시작되면 여기에 개념이 나타납니다."}</p>}
+      </section>
 
-        <label className="search">
+      <header className="bar">
+        <div className="bar-group bar-brand glass">
+          <h1 className="brand">MindPulse</h1>
+          <p className="status" aria-live="polite">
+            <span className="live-dot" data-status={session.status} aria-hidden="true" />
+            <span className="status-text">{STATUS_TEXT[session.status]}</span>
+            <time className="mono">{formatClock(session.elapsedMs)}</time>
+          </p>
+        </div>
+
+        <label className="search glass">
           <SearchIcon />
-          <span className="visually-hidden">개념과 발화 검색</span>
+          <span className="visually-hidden">개념 검색</span>
           <input
             ref={searchRef}
             type="search"
             value={query}
-            placeholder="검색"
+            placeholder="개념 검색"
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === "Escape") {
@@ -175,10 +279,16 @@ export function App() {
               }
             }}
           />
-          {searchHits && <span className="search-count">{searchHits.size}개</span>}
+          {searchHits ? (
+            <span className="search-count mono">{searchHits.size}개</span>
+          ) : (
+            <kbd className="search-key" aria-hidden="true">
+              /
+            </kbd>
+          )}
         </label>
 
-        <div className="toolbar-actions">
+        <div className="bar-group bar-actions glass">
           <button type="button" className="button" disabled={!canToggle} onClick={togglePause}>
             {session.status === "paused" ? <PlayIcon /> : <PauseIcon />}
             <span>{session.status === "paused" ? "재개" : "일시정지"}</span>
@@ -187,27 +297,75 @@ export function App() {
             <RestartIcon />
             <span>처음부터 다시</span>
           </button>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label={`테마: ${THEME_LABEL[theme]}. 누르면 ${THEME_LABEL[nextTheme(theme)]}`}
+            title={`테마: ${THEME_LABEL[theme]}`}
+            onClick={cycleTheme}
+          >
+            <ThemeIcon />
+          </button>
         </div>
       </header>
 
-      <main className="workspace">
-        <section className={sheetOpen ? "transcript transcript-open" : "transcript"} aria-label="트랜스크립트">
-          <button
-            type="button"
-            className="sheet-handle"
-            aria-expanded={sheetOpen}
-            onClick={() => setSheetOpen((open) => !open)}
-          >
+      {searchHits?.size === 0 && (
+        <p className="stage-note glass" role="status">
+          일치하는 개념이 없습니다.
+        </p>
+      )}
+
+      {!narrow && (
+        <button
+          type="button"
+          className="icon-button reopen glass"
+          data-shown={!transcriptOpen}
+          aria-label="트랜스크립트 열기"
+          title="트랜스크립트 열기"
+          inert={transcriptOpen}
+          onClick={() => setTranscriptOpen(true)}
+        >
+          <PanelIcon />
+        </button>
+      )}
+
+      <section className="panel transcript glass" data-open={transcriptOpen} aria-label="트랜스크립트">
+        <button
+          type="button"
+          className="sheet-handle"
+          aria-expanded={transcriptOpen}
+          onClick={() => setTranscriptOpen((open) => !open)}
+        >
+          <span className="sheet-grip" aria-hidden="true" />
+          <span className="sheet-title">
             <ChevronIcon />
-            <span>{sheetOpen ? "트랜스크립트 접기" : "트랜스크립트 펼치기"}</span>
-          </button>
+            {transcriptOpen ? "트랜스크립트 접기" : "트랜스크립트 펼치기"}
+          </span>
+          {!transcriptOpen && lastChunk && (
+            <span className="sheet-preview">
+              <b>{lastChunk.speaker}</b> {lastChunk.text}
+            </span>
+          )}
+        </button>
+        <div className="transcript-body" inert={!transcriptOpen}>
           <div className="transcript-head">
-            <h2 className="panel-title">트랜스크립트</h2>
-            <p className="source-line">
-              {transportKind === "replay"
-                ? "브라우저 미리보기: Rust 엔진이 내보낸 기록을 재생합니다."
-                : "입력: 시뮬레이터(내장 회의)"}
-            </p>
+            <div>
+              <h2 className="panel-title">트랜스크립트</h2>
+              <p className="source-line">
+                {transportKind === "replay"
+                  ? "브라우저 미리보기: Rust 엔진이 내보낸 기록을 재생합니다."
+                  : "입력: 시뮬레이터(내장 회의)"}
+              </p>
+            </div>
+            <button
+              type="button"
+              className="icon-button panel-close"
+              aria-label="트랜스크립트 닫기"
+              title="트랜스크립트 닫기"
+              onClick={() => setTranscriptOpen(false)}
+            >
+              <PanelIcon />
+            </button>
           </div>
           <TranscriptPanel
             chunks={session.chunks}
@@ -216,6 +374,7 @@ export function App() {
             scrollTo={scrollTo}
             query={query}
             reducedMotion={reducedMotion}
+            live={session.status === "running"}
           />
           {others.length > 0 && (
             <details className="sources">
@@ -232,62 +391,51 @@ export function App() {
               </ul>
             </details>
           )}
-        </section>
+        </div>
+      </section>
 
-        <section className="stage" aria-label="마인드맵">
-          <GraphCanvas
-            ref={canvasRef}
-            session={session}
-            selectedId={selectedId}
-            related={related}
-            searchHits={searchHits}
-            reducedMotion={reducedMotion}
-            onSelect={select}
-            onPinChange={onPinChange}
-          />
-          {nodeCount === 0 && (
-            <p className="stage-empty">{error ?? "회의가 시작되면 여기에 개념이 나타납니다."}</p>
-          )}
-
-          <ul className="legend" aria-label="범례">
-            {KIND_ORDER.map((kind) => (
-              <li key={kind}>
-                <span className="kind-swatch" style={{ background: KIND_CSS_VAR[kind] }} aria-hidden="true" />
-                {KIND_LABEL[kind]}
-              </li>
-            ))}
-            <li>
-              <span className="edge-sample edge-sample-contra" aria-hidden="true" />
-              반대 의견
+      <footer className="dock">
+        <ul className="legend" aria-label="범례">
+          {KIND_ORDER.map((kind) => (
+            <li key={kind} className="chip glass">
+              <KindBadge kind={kind} />
+              {KIND_LABEL[kind]}
             </li>
-          </ul>
+          ))}
+          {EDGE_LEGEND.map(([kind, label]) => (
+            <li key={kind} className="chip glass">
+              <EdgeSample kind={kind} />
+              {label}
+            </li>
+          ))}
+        </ul>
+        <button
+          type="button"
+          className="icon-button dock-fit glass"
+          aria-label="화면에 맞추기"
+          title="화면에 맞추기 (0)"
+          onClick={() => canvasRef.current?.fit()}
+        >
+          <FitIcon />
+        </button>
+      </footer>
 
-          <button
-            type="button"
-            className="icon-button stage-fit"
-            aria-label="화면에 맞추기"
-            title="화면에 맞추기 (0)"
-            onClick={() => canvasRef.current?.fit()}
-          >
-            <FitIcon />
-          </button>
-
-          {selected && (
-            <NodeDetail
-              node={selected}
-              session={session}
-              pinned={pinned.has(selected.id)}
-              onClose={() => setSelectedId(null)}
-              onTogglePin={() => {
-                const now = canvasRef.current?.togglePin(selected.id) ?? false;
-                onPinChange(selected.id, now);
-              }}
-              onSelect={select}
-              onShowChunk={showChunk}
-            />
-          )}
-        </section>
-      </main>
+      {detail.shown && (
+        <NodeDetail
+          node={detail.shown}
+          session={session}
+          pinned={pinned.has(detail.shown.id)}
+          leaving={detail.leaving}
+          onClose={() => setSelectedId(null)}
+          onTogglePin={() => {
+            const id = detail.shown!.id;
+            const now = canvasRef.current?.togglePin(id) ?? false;
+            onPinChange(id, now);
+          }}
+          onSelect={select}
+          onShowChunk={showChunk}
+        />
+      )}
     </div>
   );
 }

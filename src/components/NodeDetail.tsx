@@ -1,13 +1,15 @@
 import { useMemo } from "react";
-import { KIND_CSS_VAR, KIND_LABEL } from "../render/theme";
-import { type SessionState, formatClock, neighbours } from "../state/session";
+import { KIND_LABEL } from "../render/theme";
+import { type SessionState, formatClock } from "../state/session";
 import type { EdgeKind, GraphNode } from "../types";
-import { CloseIcon, PinIcon } from "./Icons";
+import { CloseIcon, EdgeSample, GoIcon, KindBadge, PinIcon } from "./Icons";
 
 interface Props {
   node: GraphNode;
   session: SessionState;
   pinned: boolean;
+  /** True while the panel plays its closing animation. */
+  leaving: boolean;
   onClose(): void;
   onTogglePin(): void;
   onSelect(id: number): void;
@@ -20,7 +22,7 @@ const EDGE_LABEL: Record<EdgeKind, string> = {
   Contradicts: "반대",
 };
 
-export function NodeDetail({ node, session, pinned, onClose, onTogglePin, onSelect, onShowChunk }: Props) {
+export function NodeDetail({ node, session, pinned, leaving, onClose, onTogglePin, onSelect, onShowChunk }: Props) {
   const mentions = useMemo(() => {
     const byId = new Map(session.chunks.map((c) => [c.id, c]));
     return node.transcript_refs.flatMap((id) => {
@@ -29,26 +31,31 @@ export function NodeDetail({ node, session, pinned, onClose, onTogglePin, onSele
     });
   }, [node.transcript_refs, session.chunks]);
 
-  const linked = useMemo(() => {
-    const ids = neighbours(session.edges, node.id);
-    return Object.values(session.edges)
-      .filter((e) => e.from === node.id || e.to === node.id)
-      .map((e) => ({ edge: e, other: session.nodes[e.from === node.id ? e.to : e.from] }))
-      .filter((x): x is { edge: typeof x.edge; other: GraphNode } => x.other !== undefined && ids.has(x.other.id))
-      .sort((a, b) => b.edge.weight - a.edge.weight);
-  }, [session.edges, session.nodes, node.id]);
+  const linked = useMemo(
+    () =>
+      Object.values(session.edges)
+        .filter((e) => e.from === node.id || e.to === node.id)
+        .flatMap((edge) => {
+          const other = session.nodes[edge.from === node.id ? edge.to : edge.from];
+          return other ? [{ edge, other }] : [];
+        })
+        .sort((a, b) => b.edge.weight - a.edge.weight),
+    [session.edges, session.nodes, node.id],
+  );
 
   const clusterLabel = session.clusterLabels[node.cluster];
 
   return (
-    <aside className="detail" aria-label={`${node.label} 상세`}>
+    <aside
+      className={leaving ? "panel detail glass is-leaving" : "panel detail glass"}
+      aria-label={`${node.label} 상세`}
+      inert={leaving}
+    >
       <header className="detail-head">
-        <div>
+        <KindBadge kind={node.kind} large />
+        <div className="detail-name">
           <h2 className="detail-title">{node.label}</h2>
-          <p className="detail-kind">
-            <span className="kind-swatch" style={{ background: KIND_CSS_VAR[node.kind] }} aria-hidden="true" />
-            {KIND_LABEL[node.kind]}
-          </p>
+          <p className="detail-kind">{KIND_LABEL[node.kind]}</p>
         </div>
         <div className="detail-actions">
           <button
@@ -67,59 +74,76 @@ export function NodeDetail({ node, session, pinned, onClose, onTogglePin, onSele
         </div>
       </header>
 
-      <dl className="detail-facts">
-        <div>
-          <dt>언급</dt>
-          <dd>{node.mentions}회</dd>
-        </div>
-        <div>
-          <dt>처음 나온 때</dt>
-          <dd className="mono">{formatClock(node.first_seen_ms)}</dd>
-        </div>
-        <div>
-          <dt>마지막 언급</dt>
-          <dd className="mono">{formatClock(node.last_seen_ms)}</dd>
-        </div>
-        {clusterLabel && clusterLabel !== node.label && (
+      <div className="detail-body">
+        <dl className="detail-facts">
           <div>
-            <dt>묶음</dt>
-            <dd>{clusterLabel}</dd>
+            <dd className="figure">{node.mentions}</dd>
+            <dt>언급 횟수</dt>
           </div>
+          <div>
+            <dd className="figure">{formatClock(node.first_seen_ms)}</dd>
+            <dt>처음 나온 때</dt>
+          </div>
+          <div>
+            <dd className="figure">{formatClock(node.last_seen_ms)}</dd>
+            <dt>마지막 언급</dt>
+          </div>
+        </dl>
+        {clusterLabel && clusterLabel !== node.label && (
+          <p className="detail-cluster">
+            <span>묶음</span>
+            {clusterLabel}
+          </p>
         )}
-      </dl>
 
-      {linked.length > 0 && (
         <section className="detail-section">
-          <h3 className="detail-heading">연결된 개념</h3>
-          <ul className="detail-links">
-            {linked.map(({ edge, other }) => (
-              <li key={other.id}>
-                <button type="button" className="row-button" onClick={() => onSelect(other.id)}>
-                  <span>{other.label}</span>
-                  <span className={edge.kind === "Contradicts" ? "edge-kind edge-kind-contra" : "edge-kind"}>
-                    {EDGE_LABEL[edge.kind]}
-                  </span>
-                </button>
-              </li>
-            ))}
-          </ul>
+          <h3 className="detail-heading">
+            연결된 개념
+            <span className="count">{linked.length}</span>
+          </h3>
+          {linked.length === 0 ? (
+            <p className="detail-empty">아직 다른 개념과 이어지지 않았습니다.</p>
+          ) : (
+            <ul className="detail-links">
+              {linked.map(({ edge, other }) => (
+                <li key={other.id}>
+                  <button type="button" className="row-button" onClick={() => onSelect(other.id)}>
+                    <KindBadge kind={other.kind} />
+                    <span className="row-label">{other.label}</span>
+                    <span className="edge-kind">
+                      <EdgeSample kind={edge.kind} />
+                      {EDGE_LABEL[edge.kind]}
+                    </span>
+                    <GoIcon />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
         </section>
-      )}
 
-      <section className="detail-section">
-        <h3 className="detail-heading">언급된 발화</h3>
-        <ul className="detail-mentions">
-          {mentions.map((chunk) => (
-            <li key={chunk.id}>
-              <button type="button" className="row-button" onClick={() => onShowChunk(chunk.id)}>
-                <time className="mono">{formatClock(chunk.t_ms)}</time>
-                <span className="mention-speaker">{chunk.speaker}</span>
-                <span className="mention-text">{chunk.text}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
-      </section>
+        <section className="detail-section">
+          <h3 className="detail-heading">
+            언급된 발화
+            <span className="count">{mentions.length}</span>
+          </h3>
+          {mentions.length === 0 ? (
+            <p className="detail-empty">이 개념이 나온 발화가 아직 없습니다.</p>
+          ) : (
+            <ul className="detail-mentions">
+              {mentions.map((chunk) => (
+                <li key={chunk.id}>
+                  <button type="button" className="row-button" onClick={() => onShowChunk(chunk.id)}>
+                    <time className="mono">{formatClock(chunk.t_ms)}</time>
+                    <span className="mention-speaker">{chunk.speaker}</span>
+                    <span className="mention-text">{chunk.text}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      </div>
     </aside>
   );
 }

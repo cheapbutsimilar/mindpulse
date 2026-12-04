@@ -12,6 +12,8 @@ interface Props {
   scrollTo: { chunkId: number; token: number } | null;
   query: string;
   reducedMotion: boolean;
+  /** The meeting is running: mark the utterance being spoken. */
+  live: boolean;
 }
 
 function markQuery(text: string, query: string) {
@@ -36,13 +38,15 @@ const UtteranceRow = memo(function UtteranceRow({
   utterance,
   highlighted,
   query,
+  current,
 }: {
   utterance: Utterance;
   highlighted: ReadonlySet<number>;
   query: string;
+  current: boolean;
 }) {
   return (
-    <li className="utterance">
+    <li className={current ? "utterance utterance-live" : "utterance"} aria-current={current ? "true" : undefined}>
       <div className="utterance-head">
         <span className="utterance-speaker">{utterance.speaker}</span>
         <time className="utterance-time">{formatClock(utterance.startMs)}</time>
@@ -62,7 +66,7 @@ const UtteranceRow = memo(function UtteranceRow({
   );
 });
 
-export function TranscriptPanel({ chunks, highlighted, highlightColor, scrollTo, query, reducedMotion }: Props) {
+export function TranscriptPanel({ chunks, highlighted, highlightColor, scrollTo, query, reducedMotion, live }: Props) {
   const listRef = useRef<HTMLOListElement>(null);
   const stickRef = useRef(true);
   const utterances = useMemo(() => groupUtterances(chunks), [chunks]);
@@ -84,10 +88,15 @@ export function TranscriptPanel({ chunks, highlighted, highlightColor, scrollTo,
 
   useEffect(() => {
     if (!scrollTo) return;
-    const target = listRef.current?.querySelector(`[data-chunk="${scrollTo.chunkId}"]`);
-    if (target) {
+    const list = listRef.current;
+    const target = list?.querySelector<HTMLElement>(`[data-chunk="${scrollTo.chunkId}"]`);
+    if (list && target) {
       stickRef.current = false;
-      target.scrollIntoView({ block: "center", behavior });
+      // Scroll the list itself. scrollIntoView would also scroll the page when
+      // the sheet is parked below the viewport.
+      const offset = target.getBoundingClientRect().top - list.getBoundingClientRect().top;
+      const top = list.scrollTop + offset - (list.clientHeight - target.offsetHeight) / 2;
+      list.scrollTo({ top: Math.max(0, top), behavior });
     }
   }, [scrollTo, behavior]);
 
@@ -101,12 +110,13 @@ export function TranscriptPanel({ chunks, highlighted, highlightColor, scrollTo,
       tabIndex={0}
     >
       {utterances.length === 0 && <li className="utterances-empty">아직 발화가 없습니다.</li>}
-      {utterances.map((utterance) => (
+      {utterances.map((utterance, index) => (
         <UtteranceRow
           key={utterance.chunks[0]!.id}
           utterance={utterance}
           highlighted={highlighted}
           query={query}
+          current={live && index === utterances.length - 1}
         />
       ))}
     </ol>
