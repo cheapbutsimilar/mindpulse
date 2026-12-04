@@ -239,6 +239,7 @@ export function GraphCanvas({
         const node = scene.nodes.get(id);
         if (!node) return false;
         node.pinned = !node.pinned;
+        scene.kick();
         wake();
         return node.pinned;
       },
@@ -326,6 +327,7 @@ export function GraphCanvas({
       node.y = world.y;
       node.vx = 0;
       node.vy = 0;
+      scene.kick();
     } else if (gesture.moved) {
       followRef.current = false;
       cameraRef.current = panBy(cameraRef.current, dx, dy);
@@ -415,6 +417,7 @@ export function GraphCanvas({
           node.pinned = !node.pinned;
           onPinChange(node.id, node.pinned);
           setAnnouncement(node.pinned ? `${node.label} 고정됨` : `${node.label} 고정 해제됨`);
+          scene.kick();
           wake();
         }
         break;

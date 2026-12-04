@@ -157,13 +157,13 @@ export function applyFrame(state: SessionState, frame: Frame): SessionState {
   const added = draft.effects.map((effect) => ({ ...effect, seq: ++seq }) as Effect);
   return {
     ...state,
-    chunks: [...state.chunks, frame.chunk],
+    chunks: frame.chunk ? [...state.chunks, frame.chunk] : state.chunks,
     nodes: draft.nodes,
     edges: draft.edges,
     clusterLabels: draft.clusterLabels,
     effects: [...state.effects, ...added].slice(-MAX_EFFECTS),
     seq,
-    elapsedMs: frame.chunk.t_ms,
+    elapsedMs: frame.chunk ? frame.chunk.t_ms : state.elapsedMs,
   };
 }
 

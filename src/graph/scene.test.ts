@@ -144,4 +144,74 @@ describe("GraphScene", () => {
     }
     expect(scene.edges).toHaveLength(Object.keys(state.edges).length);
   });
+
+  describe("releasing a pin in a settled layout", () => {
+    // Two nodes at rest, one of them pinned far from where physics wants it.
+    function settledWithPin() {
+      const scene = new GraphScene();
+      scene.sync({
+        nodes: { 1: node(1, "a"), 2: node(2, "b") },
+        edges: {},
+        effects: [
+          { seq: 1, type: "spawn", id: 1 },
+          { seq: 2, type: "spawn", id: 2 },
+        ],
+      });
+      settle(scene, 6000);
+      const pinned = scene.nodes.get(1)!;
+      pinned.pinned = true;
+      pinned.x += 600;
+      pinned.vx = 0;
+      pinned.vy = 0;
+      scene.kick();
+      settle(scene, 20000);
+      expect(scene.isActive()).toBe(false);
+      return { scene, pinned };
+    }
+
+    it("stays active through frames shorter than one physics step", () => {
+      const { scene, pinned } = settledWithPin();
+      const x = pinned.x;
+      pinned.pinned = false;
+      scene.kick();
+
+      // What a render loop can see right after waking: a frame with almost
+      // no time in it, too short for a physics step.
+      scene.advance(0);
+      expect(pinned.x).toBe(x);
+      expect(scene.isActive()).toBe(true);
+      scene.advance(0);
+      expect(scene.isActive()).toBe(true);
+
+      // Run the way the render loop does: stop as soon as the scene is idle.
+      let frames = 0;
+      while (scene.isActive() && frames < 5000) {
+        scene.advance(4);
+        frames++;
+      }
+      expect(frames).toBeGreaterThan(10);
+      expect(frames).toBeLessThan(5000);
+      expect(Math.abs(pinned.x - x)).toBeGreaterThan(50);
+    });
+
+    it("would look settled after a short frame without the kick", () => {
+      const { scene, pinned } = settledWithPin();
+      pinned.pinned = false;
+      scene.advance(0);
+      expect(scene.isActive()).toBe(false);
+    });
+
+    it("owes nothing once a step has run, and nothing on an empty scene", () => {
+      const { scene } = settledWithPin();
+      scene.kick();
+      expect(scene.isActive()).toBe(true);
+      scene.advance(17);
+      scene.advance(17);
+      expect(scene.isActive()).toBe(false);
+
+      const empty = new GraphScene();
+      empty.kick();
+      expect(empty.isActive()).toBe(false);
+    });
+  });
 });

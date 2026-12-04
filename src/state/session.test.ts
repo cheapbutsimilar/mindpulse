@@ -191,6 +191,23 @@ describe("reducer", () => {
   });
 });
 
+describe("frames without a chunk", () => {
+  it("apply their events and leave the transcript and clock alone", () => {
+    const before = run([[{ type: "NodeSpawn", node: node(1, "a") }], [{ type: "NodeSpawn", node: node(2, "b") }]]);
+    const after = applyFrame(before, {
+      chunk: null,
+      events: [
+        { type: "Decay", t_ms: 60_000, nodes: [{ id: 1, weight: 0.5 }] },
+        { type: "Prune", id: 2 },
+      ],
+    });
+    expect(after.chunks).toBe(before.chunks);
+    expect(after.elapsedMs).toBe(before.elapsedMs);
+    expect(after.nodes[1]!.weight).toBe(0.5);
+    expect(after.nodes[2]).toBeUndefined();
+  });
+});
+
 describe("recorded Rust session", () => {
   const final = frames.reduce(applyFrame, initialState);
 

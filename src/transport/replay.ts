@@ -2,12 +2,25 @@ import type { Frame, SourceInfo } from "../types";
 import type { Transport, TransportHandlers } from "./index";
 
 /**
+ * Meeting time of frame `i`. A frame without a chunk (decay during silence)
+ * takes the time of its decay event, or else of the frame before it.
+ */
+export function frameTime(frames: readonly Frame[], i: number): number {
+  for (let k = i; k >= 0; k--) {
+    const frame = frames[k]!;
+    if (frame.chunk) return frame.chunk.t_ms;
+    for (const event of frame.events) if (event.type === "Decay") return event.t_ms;
+  }
+  return 0;
+}
+
+/**
  * Index one past the last frame that is due at `elapsedMs`.
- * Frames are ordered by `chunk.t_ms`.
+ * Frames are ordered by time.
  */
 export function dueUntil(frames: readonly Frame[], cursor: number, elapsedMs: number): number {
   let i = cursor;
-  while (i < frames.length && frames[i]!.chunk.t_ms <= elapsedMs) i++;
+  while (i < frames.length && frameTime(frames, i) <= elapsedMs) i++;
   return i;
 }
 

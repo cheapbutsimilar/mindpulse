@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Frame } from "../types";
-import { PlaybackClock, dueUntil } from "./replay";
+import { PlaybackClock, dueUntil, frameTime } from "./replay";
 
 const frame = (t_ms: number): Frame => ({
   chunk: { id: t_ms, t_ms, speaker: "A", text: "", confidence: 1 },
@@ -16,6 +16,22 @@ describe("dueUntil", () => {
     expect(dueUntil(frames, 1, 800)).toBe(3);
     expect(dueUntil(frames, 3, 5000)).toBe(4);
     expect(dueUntil(frames, 4, 5000)).toBe(4);
+  });
+});
+
+describe("frames without a chunk", () => {
+  const decay = (t_ms: number): Frame => ({ chunk: null, events: [{ type: "Decay", t_ms, nodes: [] }] });
+  const prune: Frame = { chunk: null, events: [{ type: "Prune", id: 1 }] };
+  const frames = [frame(300), decay(5000), prune, frame(9000)];
+
+  it("are timed by their decay event, or by the frame before", () => {
+    expect(frames.map((_, i) => frameTime(frames, i))).toEqual([300, 5000, 5000, 9000]);
+    expect(frameTime([prune], 0)).toBe(0);
+  });
+
+  it("are released when the clock reaches them", () => {
+    expect(dueUntil(frames, 0, 4999)).toBe(1);
+    expect(dueUntil(frames, 1, 5000)).toBe(3);
   });
 });
 

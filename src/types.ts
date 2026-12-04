@@ -51,7 +51,8 @@ export type GraphEvent =
   | { type: "Prune"; id: number };
 
 export interface Frame {
-  chunk: TranscriptChunk;
+  /** `null` for events caused by the clock alone: decay and pruning during silence. */
+  chunk: TranscriptChunk | null;
   events: GraphEvent[];
 }
 

@@ -91,6 +91,8 @@ export class GraphScene {
   private links: Link[] = [];
   private lastSeq = 0;
   private accumulator = 0;
+  /** Set by `kick`, cleared once a physics step has run. */
+  private stepOwed = false;
 
   /** Forget everything, e.g. when the meeting restarts. */
   reset(): void {
@@ -99,6 +101,7 @@ export class GraphScene {
     this.edges = [];
     this.order = [];
     this.links = [];
+    this.stepOwed = false;
   }
 
   /** Bring the scene in line with the session state and start animations. */
@@ -177,6 +180,7 @@ export class GraphScene {
     while (this.accumulator >= stepMs) {
       step(this.order, this.links, params);
       this.accumulator -= stepMs;
+      this.stepOwed = false;
     }
 
     const dt = dtMs / 1000;
@@ -205,8 +209,19 @@ export class GraphScene {
     }
   }
 
-  /** True while anything on screen is still moving. */
+  /**
+   * Call after changing the layout from outside (releasing a pin, moving a
+   * node). The scene then stays active until physics has stepped at least
+   * once, however short the next frames are. A resting node has no velocity,
+   * so without this a frame shorter than one step would look settled.
+   */
+  kick(): void {
+    this.stepOwed = true;
+  }
+
+  /** True while anything on screen is still moving or a step is owed. */
   isActive(): boolean {
+    if (this.stepOwed && this.order.length > 0) return true;
     if (this.ghosts.length > 0) return true;
     if (kineticEnergy(this.order) > REST_ENERGY) return true;
     return this.order.some(
