@@ -47,6 +47,8 @@ export const EMPHASIS_MS = 150;
 /** Opacity of everything outside the highlighted subgraph. */
 export const DIMMED = 0.22;
 export const LABEL_FADE_MS = 120;
+/** A label that lost its place waits this long before it may come back, so crowded labels do not flicker. */
+export const LABEL_REST_MS = 600;
 export const CAMERA_HALF_LIFE_MS = 140;
 
 export interface Spring {

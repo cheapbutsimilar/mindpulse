@@ -10,9 +10,12 @@ import { worldToScreen } from "./camera";
 import { type Curve, edgeCurve, headOf, pointAt } from "./curve";
 import { GLYPH_BOX, GLYPH_EXTENT, GLYPH_STROKE, KIND_GLYPH } from "./glyphs";
 import {
+  LABEL_OPTIONS,
   type LabelItem,
   type Placement,
   layoutLabels,
+  rectHitsDisc,
+  rectsOverlap,
   labelFloor,
   slotPlacement,
 } from "./labels";
@@ -20,6 +23,7 @@ import {
   ECHO_MS,
   ECHO_SPREAD,
   LABEL_FADE_MS,
+  LABEL_REST_MS,
   LIFT_HALO,
   PARTICLE_MS,
   bloomAt,
@@ -53,6 +57,8 @@ interface LabelState {
   alpha: number;
   /** False once the layout has dropped the label and it is fading out. */
   wanted: boolean;
+  /** Milliseconds left before a dropped label may be placed again. */
+  rest: number;
 }
 
 /** A soft disc of `color`: opaque at `core` of the radius, clear at the rim. */
@@ -541,13 +547,20 @@ export class Canvas2DRenderer implements GraphRenderer {
     for (const node of nodes) {
       const at = worldToScreen(node, camera, viewport);
       const r = node.radius * node.scale.value * camera.k;
-      // Leave room for the outer ring.
-      const disc = { id: node.id, x: at.x, y: at.y, r: r + 3 * camera.k };
-      discs.push(disc);
-      if (node.scale.value < 0.5 || node.opacity < 0.3) continue;
       const force = node.id === view.selectedId || node.id === view.hoverId || node.id === view.focusId;
       const hit = view.searchHits?.has(node.id) === true;
+      // Leave room for the outer ring, and for the selection, search and focus
+      // rings, which are drawn in screen pixels outside it.
+      let rim = (3 + 3 * node.lift) * camera.k;
+      if (node.id === view.focusId) rim += 10;
+      else if (node.id === view.selectedId || hit) rim += 5;
+      const disc = { id: node.id, x: at.x, y: at.y, r: r + rim };
+      discs.push(disc);
+      if (node.scale.value < 0.5 || node.opacity < 0.3) continue;
       if (!force && !hit && node.weight < floor) continue;
+      // A label that was just dropped rests before it competes again.
+      const resting = labels.get(node.id);
+      if (!force && resting && !resting.wanted && resting.rest > 0) continue;
       // Off-screen labels are not worth a slot.
       if (at.x < -80 || at.y < -40 || at.x > viewport.width + 80 || at.y > viewport.height + 40) continue;
       items.set(node.id, {
@@ -562,6 +575,11 @@ export class Canvas2DRenderer implements GraphRenderer {
         previous: labels.get(node.id)?.slot,
       });
     }
+    // Nodes that are fading away after a merge still cover what is under them.
+    for (const ghost of scene.ghosts) {
+      const at = worldToScreen(ghost, camera, viewport);
+      discs.push({ id: -1, x: at.x, y: at.y, r: (ghost.radius + 3) * camera.k });
+    }
     const placed = layoutLabels([...items.values()], discs);
 
     // Fade labels in and out instead of popping.
@@ -571,23 +589,48 @@ export class Canvas2DRenderer implements GraphRenderer {
         state.slot = placement.slot;
         state.wanted = true;
       } else {
-        labels.set(id, { slot: placement.slot, alpha: 0, wanted: true });
+        labels.set(id, { slot: placement.slot, alpha: 0, wanted: true, rest: 0 });
       }
     }
     let animating = false;
+    const rects = [...placed.values()].map((placement) => placement.rect);
     const drawn: { node: SceneNode; placement: Placement; alpha: number }[] = [];
     for (const [id, state] of labels) {
       const node = scene.nodes.get(id);
       const item = items.get(id);
-      if (!placed.has(id)) state.wanted = false;
+      const keep = placed.get(id);
+      if (!keep && state.wanted) {
+        state.wanted = false;
+        state.rest = scene.reducedMotion ? 0 : LABEL_REST_MS;
+      }
+      if (!keep) state.rest = Math.max(0, state.rest - dt);
       state.alpha = toward(state.alpha, state.wanted ? 1 : 0, dt, scene.reducedMotion ? 0 : LABEL_FADE_MS);
-      if (!node || !item || (state.alpha <= 0 && !state.wanted)) {
+      if (!node || (!state.wanted && state.alpha <= 0 && state.rest <= 0)) {
         labels.delete(id);
         continue;
       }
-      if (state.alpha !== (state.wanted ? 1 : 0)) animating = true;
-      const placement = placed.get(id) ?? slotPlacement(item, state.slot);
-      drawn.push({ node, placement, alpha: state.alpha * node.emphasis * node.opacity });
+      if (state.alpha !== (state.wanted ? 1 : 0) || (!state.wanted && state.rest > 0)) animating = true;
+      if (keep) {
+        drawn.push({ node, placement: keep, alpha: state.alpha * node.emphasis * node.opacity });
+        continue;
+      }
+      if (state.alpha <= 0) continue;
+      // On its way out: it must not sit on a label that took its place, nor on
+      // a node that moved under it. Then it goes at once.
+      const at = worldToScreen(node, camera, viewport);
+      const r = node.radius * node.scale.value * camera.k + 3 * camera.k;
+      const leaving = slotPlacement(
+        item ?? { id, x: at.x, y: at.y, r, w: this.measure(node.label, font), h: height, priority: 0, force: false },
+        state.slot,
+      );
+      const covered =
+        rects.some((rect) => rectsOverlap(leaving.rect, rect, LABEL_OPTIONS.gapX, LABEL_OPTIONS.pad)) ||
+        discs.some((disc) => disc.id !== id && rectHitsDisc(leaving.rect, disc, LABEL_OPTIONS.pad));
+      if (covered) {
+        state.alpha = 0;
+        continue;
+      }
+      drawn.push({ node, placement: leaving, alpha: state.alpha * node.emphasis * node.opacity });
     }
 
     // Leader lines first, in one path per opacity step.

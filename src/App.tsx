@@ -1,4 +1,13 @@
-import { type CSSProperties, useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import {
+  type CSSProperties,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { GraphCanvas, type GraphCanvasHandle } from "./components/GraphCanvas";
 import {
   AutoThemeIcon,
@@ -17,6 +26,7 @@ import {
 import { NodeDetail } from "./components/NodeDetail";
 import { TranscriptPanel } from "./components/TranscriptPanel";
 import { chromeInsets, isNarrow } from "./layout/insets";
+import { type LegendLevel, stepLegend } from "./layout/legend";
 import {
   KIND_CSS_VAR,
   KIND_LABEL,
@@ -219,6 +229,19 @@ export function App() {
   // Where the floating chrome is, for the canvas camera (DESIGN.md §6.3).
   const layout = useMemo(() => readLayout(document.documentElement), [narrow]); // eslint-disable-line react-hooks/exhaustive-deps -- --gap changes at the narrow breakpoint
   const detailOpen = selected !== undefined;
+  // The legend stays on one row: it starts full whenever its room changes and
+  // steps down while it still overflows. A phone keeps names and scrolls.
+  const legendRef = useRef<HTMLUListElement>(null);
+  const legendRoom = `${width}|${transcriptOpen}|${detailOpen}`;
+  const [legend, setLegend] = useState<{ room: string; level: LegendLevel }>({ room: legendRoom, level: 0 });
+  if (legend.room !== legendRoom) setLegend({ room: legendRoom, level: 0 });
+  useLayoutEffect(() => {
+    const list = legendRef.current;
+    if (!list || legend.room !== legendRoom) return;
+    const next = stepLegend(legend.level, list.scrollWidth > list.clientWidth + 0.5, narrow ? 1 : 2);
+    if (next !== legend.level) setLegend({ room: legendRoom, level: next });
+  }, [legend, legendRoom, narrow]);
+
   const insets = useMemo(
     () => chromeInsets(layout, { width, transcriptOpen, detailOpen }),
     [layout, width, transcriptOpen, detailOpen],
@@ -395,17 +418,17 @@ export function App() {
       </section>
 
       <footer className="dock">
-        <ul className="legend" aria-label="범례">
+        <ul className="legend" aria-label="범례" data-level={legend.level} ref={legendRef}>
           {KIND_ORDER.map((kind) => (
-            <li key={kind} className="chip glass">
+            <li key={kind} className="chip glass" title={KIND_LABEL[kind]}>
               <KindBadge kind={kind} />
-              {KIND_LABEL[kind]}
+              <span className="chip-label">{KIND_LABEL[kind]}</span>
             </li>
           ))}
           {EDGE_LEGEND.map(([kind, label]) => (
-            <li key={kind} className="chip glass">
+            <li key={kind} className="chip chip-edge glass" title={label}>
               <EdgeSample kind={kind} />
-              {label}
+              <span className="chip-label">{label}</span>
             </li>
           ))}
         </ul>

@@ -159,3 +159,33 @@ describe("labelFloor", () => {
     expect(labelFloor([], 0.2)).toBe(3.5);
   });
 });
+
+describe("label spacing", () => {
+  it("counts labels closer than the horizontal gap as overlapping", () => {
+    const a = { x: 0, y: 0, w: 40, h: 14 };
+    expect(rectsOverlap(a, { x: 46, y: 0, w: 40, h: 14 }, 10, 3)).toBe(true);
+    expect(rectsOverlap(a, { x: 51, y: 0, w: 40, h: 14 }, 10, 3)).toBe(false);
+    // Stacked labels only need the smaller vertical clearance.
+    expect(rectsOverlap(a, { x: 0, y: 18, w: 40, h: 14 }, 10, 3)).toBe(false);
+  });
+
+  it("never places two labels side by side within the gap", () => {
+    // Two small nodes whose labels below would nearly touch.
+    const items = [item(1, 100, 100, { r: 6, w: 44, priority: 2 }), item(2, 148, 100, { r: 6, w: 44 })];
+    const placed = layoutLabels(items, discsOf(items));
+    const a = placed.get(1);
+    const b = placed.get(2);
+    expect(a).toBeDefined();
+    if (a && b) expect(rectsOverlap(a.rect, b.rect, 10, 3)).toBe(false);
+  });
+
+  it("checks dimmed, low-priority labels like any other and hides one that has no room", () => {
+    const crowd = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((i) =>
+      item(i, 100 + (i % 3) * 34, 100 + Math.floor(i / 3) * 34, { r: 12, w: 70, priority: i === 4 ? 0.01 : 5 }),
+    );
+    const placed = layoutLabels(crowd, discsOf(crowd));
+    const rects = [...placed.values()].map((p) => p.rect);
+    for (let i = 0; i < rects.length; i++)
+      for (let j = i + 1; j < rects.length; j++) expect(rectsOverlap(rects[i]!, rects[j]!, 10, 3)).toBe(false);
+  });
+});

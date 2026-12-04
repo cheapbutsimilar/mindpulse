@@ -52,11 +52,13 @@ export interface LabelOptions {
   nearGap: number;
   /** Distance from the rim for the eight far slots. */
   farGap: number;
-  /** Clearance kept around other labels and other nodes. */
+  /** Clearance kept around other nodes, and above and below other labels. */
   pad: number;
+  /** Clearance kept beside another label, so two names never read as one phrase. */
+  gapX: number;
 }
 
-export const LABEL_OPTIONS: LabelOptions = { nearGap: 6, farGap: 20, pad: 3 };
+export const LABEL_OPTIONS: LabelOptions = { nearGap: 6, farGap: 20, pad: 3, gapX: 10 };
 
 export const NEAR_SLOTS = 4;
 export const SLOT_COUNT = 12;
@@ -109,8 +111,8 @@ function placed(slot: number, rect: Rect, leader: Leader | null): Placement {
   return { slot, rect, leader, overlapping: false };
 }
 
-export function rectsOverlap(a: Rect, b: Rect, pad = 0): boolean {
-  return a.x < b.x + b.w + pad && b.x < a.x + a.w + pad && a.y < b.y + b.h + pad && b.y < a.y + a.h + pad;
+export function rectsOverlap(a: Rect, b: Rect, padX = 0, padY = padX): boolean {
+  return a.x < b.x + b.w + padX && b.x < a.x + a.w + padX && a.y < b.y + b.h + padY && b.y < a.y + a.h + padY;
 }
 
 export function rectHitsDisc(rect: Rect, disc: Disc, pad = 0): boolean {
@@ -143,7 +145,7 @@ export function layoutLabels(
     for (const slot of slots) {
       const candidate = slotPlacement(item, slot, options);
       const blocked =
-        taken.some((rect) => rectsOverlap(candidate.rect, rect, options.pad)) ||
+        taken.some((rect) => rectsOverlap(candidate.rect, rect, options.gapX, options.pad)) ||
         discs.some((disc) => disc.id !== item.id && rectHitsDisc(candidate.rect, disc, options.pad));
       if (!blocked) {
         chosen = candidate;
