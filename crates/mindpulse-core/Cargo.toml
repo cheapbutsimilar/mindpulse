@@ -1,0 +1,27 @@
+[package]
+name = "mindpulse-core"
+description = "Transcript-to-mind-map engine for MindPulse: STT source abstraction, Korean keyword heuristics, real-time graph state machine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+# Real microphone capture through cpal. Needs ALSA headers on Linux.
+audio = ["dep:cpal"]
+# Local speech-to-text through whisper.cpp. Needs cmake and a C++ toolchain,
+# plus a ggml model file at runtime.
+whisper = ["dep:whisper-rs"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+cpal = { version = "0.15", optional = true }
+whisper-rs = { version = "0.14", optional = true }
+
+[[example]]
+name = "demo"
+
+[[example]]
+name = "export_session"
