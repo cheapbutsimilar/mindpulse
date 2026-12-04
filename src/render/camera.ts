@@ -110,3 +110,84 @@ export function nearestInDirection<T extends Point>(
   }
   return best;
 }
+
+// ----- insets: keeping the graph clear of the floating panels (DESIGN.md §6.3) -----
+
+/** Screen space covered by floating chrome on each side of the viewport. */
+export interface Insets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+}
+
+export const NO_INSETS: Insets = { top: 0, right: 0, bottom: 0, left: 0 };
+
+/** Smallest free area worth fitting into. Below it the insets are ignored. */
+export const MIN_FREE = 160;
+
+/** Offset of the free area's centre from the viewport's centre, in screen pixels. */
+export function freeCentreOffset(insets: Insets): Point {
+  return { x: (insets.left - insets.right) / 2, y: (insets.top - insets.bottom) / 2 };
+}
+
+/**
+ * Like {@link fitTo}, but the points are fitted into the part of the viewport
+ * that the insets leave free, and centred there.
+ */
+export function fitWithin(
+  points: readonly (Point & { r?: number })[],
+  viewport: Viewport,
+  insets: Insets,
+  padding = 48,
+): Camera {
+  const freeW = viewport.width - insets.left - insets.right;
+  const freeH = viewport.height - insets.top - insets.bottom;
+  const used: Insets = {
+    left: freeW >= MIN_FREE ? insets.left : 0,
+    right: freeW >= MIN_FREE ? insets.right : 0,
+    top: freeH >= MIN_FREE ? insets.top : 0,
+    bottom: freeH >= MIN_FREE ? insets.bottom : 0,
+  };
+  const free = {
+    width: viewport.width - used.left - used.right,
+    height: viewport.height - used.top - used.bottom,
+  };
+  const camera = fitTo(points, free, padding);
+  const offset = freeCentreOffset(used);
+  return { k: camera.k, x: camera.x - offset.x / camera.k, y: camera.y - offset.y / camera.k };
+}
+
+/**
+ * The camera after the insets change, when the user has taken over the view:
+ * same zoom, shifted so that what was at the centre of the old free area is
+ * at the centre of the new one.
+ */
+export function reframe(camera: Camera, previous: Insets, next: Insets): Camera {
+  const from = freeCentreOffset(previous);
+  const to = freeCentreOffset(next);
+  return {
+    k: camera.k,
+    x: camera.x - (to.x - from.x) / camera.k,
+    y: camera.y - (to.y - from.y) / camera.k,
+  };
+}
+
+/**
+ * Move `current` towards `target` with exponential decay: after `halfLifeMs`
+ * half of the distance is left, whatever the frame rate.
+ */
+export function approach(current: Camera, target: Camera, dtMs: number, halfLifeMs = 140): Camera {
+  if (halfLifeMs <= 0) return target;
+  const keep = Math.pow(0.5, Math.max(dtMs, 0) / halfLifeMs);
+  return {
+    x: target.x + (current.x - target.x) * keep,
+    y: target.y + (current.y - target.y) * keep,
+    k: target.k + (current.k - target.k) * keep,
+  };
+}
+
+/** True when two cameras differ by less than a third of a screen pixel. */
+export function cameraSettled(a: Camera, b: Camera): boolean {
+  return Math.abs(a.x - b.x) * b.k < 0.3 && Math.abs(a.y - b.y) * b.k < 0.3 && Math.abs(a.k - b.k) < 0.002;
+}

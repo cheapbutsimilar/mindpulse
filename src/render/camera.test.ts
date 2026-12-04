@@ -2,7 +2,13 @@ import { describe, expect, it } from "vitest";
 import {
   MAX_ZOOM,
   MIN_ZOOM,
+  NO_INSETS,
+  approach,
+  cameraSettled,
   fitTo,
+  fitWithin,
+  freeCentreOffset,
+  reframe,
   nearestInDirection,
   panBy,
   screenToWorld,
@@ -75,5 +81,91 @@ describe("camera", () => {
     expect(nearestInDirection(from, all, { x: 1, y: 0 })?.id).toBe("right");
     expect(nearestInDirection(from, all, { x: 0, y: -1 })?.id).toBe("up");
     expect(nearestInDirection(from, all, { x: -1, y: 0 })).toBeNull();
+  });
+});
+
+describe("insets", () => {
+  const points = [
+    { x: -100, y: -50 },
+    { x: 100, y: 50 },
+  ];
+  const big = { width: 1280, height: 800 };
+  const insets = { top: 72, right: 344, bottom: 60, left: 364 };
+
+  it("fitWithin without insets is fitTo", () => {
+    expect(fitWithin(points, big, NO_INSETS, 64)).toEqual(fitTo(points, big, 64));
+  });
+
+  it("centres the content in the area the panels leave free", () => {
+    const camera = fitWithin(points, big, insets, 40);
+    const centre = worldToScreen({ x: 0, y: 0 }, camera, big);
+    expect(centre.x).toBeCloseTo(insets.left + (big.width - insets.left - insets.right) / 2);
+    expect(centre.y).toBeCloseTo(insets.top + (big.height - insets.top - insets.bottom) / 2);
+  });
+
+  it("keeps every point inside the free area", () => {
+    const camera = fitWithin(points, big, insets, 40);
+    for (const p of points) {
+      const s = worldToScreen(p, camera, big);
+      expect(s.x).toBeGreaterThanOrEqual(insets.left + 39);
+      expect(s.x).toBeLessThanOrEqual(big.width - insets.right - 39);
+      expect(s.y).toBeGreaterThanOrEqual(insets.top + 39);
+      expect(s.y).toBeLessThanOrEqual(big.height - insets.bottom - 39);
+    }
+  });
+
+  it("ignores insets that leave no usable room", () => {
+    const phone = { width: 390, height: 700 };
+    const covered = { top: 0, right: 200, bottom: 0, left: 200 };
+    expect(fitWithin(points, phone, covered, 32)).toEqual(fitTo(points, phone, 32));
+  });
+
+  it("reframe moves the view by the shift of the free centre and keeps the zoom", () => {
+    const camera = { x: 10, y: 20, k: 2 };
+    const open = { top: 0, right: 344, bottom: 0, left: 0 };
+    const moved = reframe(camera, NO_INSETS, open);
+    expect(moved.k).toBe(2);
+    // The free centre moved 172px left, so the content follows it.
+    const before = worldToScreen({ x: 10, y: 20 }, camera, big);
+    const after = worldToScreen({ x: 10, y: 20 }, moved, big);
+    expect(after.x - before.x).toBeCloseTo(freeCentreOffset(open).x);
+    expect(after.x - before.x).toBeCloseTo(-172);
+    expect(after.y).toBeCloseTo(before.y);
+    // Closing the panel undoes it.
+    const back = reframe(moved, open, NO_INSETS);
+    expect(back.x).toBeCloseTo(camera.x);
+    expect(back.y).toBeCloseTo(camera.y);
+  });
+});
+
+describe("approach", () => {
+  const from = { x: 0, y: 0, k: 1 };
+  const to = { x: 100, y: -40, k: 2 };
+
+  it("halves the distance every half-life", () => {
+    const once = approach(from, to, 140, 140);
+    expect(once.x).toBeCloseTo(50);
+    expect(once.y).toBeCloseTo(-20);
+    expect(once.k).toBeCloseTo(1.5);
+  });
+
+  it("does not depend on how the time is split into frames", () => {
+    let camera = from;
+    for (let i = 0; i < 28; i++) camera = approach(camera, to, 10, 140);
+    const whole = approach(from, to, 280, 140);
+    expect(camera.x).toBeCloseTo(whole.x);
+    expect(camera.k).toBeCloseTo(whole.k);
+  });
+
+  it("never overshoots, and jumps when the half-life is zero", () => {
+    let camera = from;
+    for (let i = 0; i < 400; i++) {
+      camera = approach(camera, to, 16);
+      expect(camera.x).toBeLessThanOrEqual(100);
+      expect(camera.k).toBeLessThanOrEqual(2);
+    }
+    expect(cameraSettled(camera, to)).toBe(true);
+    expect(cameraSettled(from, to)).toBe(false);
+    expect(approach(from, to, 16, 0)).toEqual(to);
   });
 });

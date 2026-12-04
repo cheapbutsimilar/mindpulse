@@ -1,11 +1,13 @@
 /* MindPulse design tokens. Source of truth: DESIGN.md.
-   Every colour and font in the app goes through this block. */
+   Every colour, font, size and duration in the app goes through this block.
+   The canvas reads the same values through src/render/theme.ts. */
 
 :root {
   color-scheme: light dark;
 
   /* Surfaces and ink (DESIGN.md §2.1) */
   --bg: #f2f4f3;
+  --bg-deep: #e6eae8;
   --surface: #ffffff;
   --sunken: #e8ecea;
   --ink: #16201d;
@@ -13,14 +15,31 @@
   --line: #d3dad7;
   --focus: #16201d;
 
-  /* Node kinds: the only chromatic colours (§2.2) */
+  /* Floating surfaces (§2.2, §5) */
+  --glass: rgb(255 255 255 / 0.82);
+  --glass-solid: rgb(255 255 255 / 0.96);
+  --glass-blur: 16px;
+  --hairline: rgb(22 32 29 / 0.1);
+  --hairline-top: rgb(255 255 255 / 0.9);
+  --shadow-1: 0 1px 2px rgb(16 24 22 / 0.06), 0 2px 8px rgb(16 24 22 / 0.06);
+  --shadow-2: 0 1px 2px rgb(16 24 22 / 0.05), 0 8px 20px rgb(16 24 22 / 0.07), 0 24px 56px rgb(16 24 22 / 0.09);
+
+  /* Graph (§2.3) */
+  --node-fill: #ffffff;
+  --node-tint: 0.1;
+  --node-sheen: rgb(255 255 255 / 0.95);
+  --node-shadow: rgb(16 24 22 / 0.16);
+  --edge: #aeb9b4;
+  --edge-strong: #66736e;
+  --bloom: 0.26;
+  --grid-dot: rgb(22 32 29 / 0.07);
+
+  /* Node kinds: the only chromatic colours (§2.3) */
   --kind-topic: #4a5753;
   --kind-decision: #1b7f53;
   --kind-action: #a85608;
   --kind-question: #2b66ae;
   --kind-risk: #b8342c;
-
-  --shadow-float: 0 8px 24px rgb(0 0 0 / 0.1);
 
   /* Type (§3) */
   --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Pretendard", "Noto Sans KR",
@@ -30,6 +49,8 @@
   --text-body: 0.8125rem; /* 13px */
   --text-label: 0.75rem; /* 12px */
   --text-meta: 0.6875rem; /* 11px */
+  --text-figure: 1.25rem; /* 20px */
+  --label-px: 12; /* canvas node labels, in screen pixels */
 
   /* Spacing on a 4/8 grid (§4) */
   --s-1: 4px;
@@ -41,23 +62,59 @@
   --s-7: 48px;
   --target: 32px;
 
+  /* Layout. The canvas camera reads these too (§4, §6.3). */
+  --gap: 12px;
+  --bar-h: 48px;
+  --panel-w: 340px;
+  --detail-w: 320px;
+  --sheet-peek: 76px;
+
   /* Corners (§5) */
-  --r-sm: 6px;
-  --r-md: 10px;
-  --r-lg: 16px;
+  --r-sm: 8px;
+  --r-md: 12px;
+  --r-lg: 18px;
   --r-full: 999px;
 
   /* Motion (§6.1) */
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  /* Damped spring, stiffness 260, damping 24: 2.9% overshoot. */
+  --spring: cubic-bezier(0.22, 1.12, 0.36, 1);
   --m-in: 150ms;
   --m-out: 120ms;
   --m-press: 90ms;
-  --m-panel: 200ms;
+  --m-panel: 480ms;
+  --m-panel-out: 180ms;
 }
 
-@media (prefers-color-scheme: dark) {
+@supports (transition-timing-function: linear(0, 1)) {
   :root {
+    --spring: linear(
+      0,
+      0.116,
+      0.345,
+      0.577,
+      0.765,
+      0.894,
+      0.973,
+      1.013,
+      1.028,
+      1.029,
+      1.023,
+      1.016,
+      1.01,
+      1.005,
+      1
+    );
+  }
+}
+
+/* Dark values. CSS has no way to share one block between a media query and an
+   attribute selector, so the block below appears twice: once for "follow the
+   system" and once for the theme button's explicit choice. Keep them equal. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
     --bg: #0f1413;
+    --bg-deep: #090d0c;
     --surface: #171d1b;
     --sunken: #0b0f0e;
     --ink: #e8edeb;
@@ -65,13 +122,75 @@
     --line: #2a3330;
     --focus: #e8edeb;
 
+    --glass: rgb(23 29 27 / 0.78);
+    --glass-solid: rgb(23 29 27 / 0.96);
+    --hairline: rgb(232 237 235 / 0.1);
+    --hairline-top: rgb(232 237 235 / 0.2);
+    --shadow-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 2px 8px rgb(0 0 0 / 0.24);
+    --shadow-2: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 20px rgb(0 0 0 / 0.32), 0 24px 56px rgb(0 0 0 / 0.36);
+
+    --node-fill: #232c29;
+    --node-tint: 0.14;
+    --node-sheen: rgb(255 255 255 / 0.14);
+    --node-shadow: rgb(0 0 0 / 0.45);
+    --edge: #4e5b57;
+    --edge-strong: #93a09b;
+    --bloom: 0.42;
+    --grid-dot: rgb(232 237 235 / 0.05);
+
     --kind-topic: #a9b6b1;
     --kind-decision: #4cc38a;
     --kind-action: #f0a04b;
     --kind-question: #78aeef;
     --kind-risk: #f2766b;
+  }
+}
 
-    --shadow-float: 0 8px 24px rgb(0 0 0 / 0.4);
+:root[data-theme="dark"] {
+  --bg: #0f1413;
+  --bg-deep: #090d0c;
+  --surface: #171d1b;
+  --sunken: #0b0f0e;
+  --ink: #e8edeb;
+  --muted: #9aa7a2;
+  --line: #2a3330;
+  --focus: #e8edeb;
+
+  --glass: rgb(23 29 27 / 0.78);
+  --glass-solid: rgb(23 29 27 / 0.96);
+  --hairline: rgb(232 237 235 / 0.1);
+  --hairline-top: rgb(232 237 235 / 0.2);
+  --shadow-1: 0 1px 2px rgb(0 0 0 / 0.3), 0 2px 8px rgb(0 0 0 / 0.24);
+  --shadow-2: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 20px rgb(0 0 0 / 0.32), 0 24px 56px rgb(0 0 0 / 0.36);
+
+  --node-fill: #232c29;
+  --node-tint: 0.14;
+  --node-sheen: rgb(255 255 255 / 0.14);
+  --node-shadow: rgb(0 0 0 / 0.45);
+  --edge: #4e5b57;
+  --edge-strong: #93a09b;
+  --bloom: 0.42;
+  --grid-dot: rgb(232 237 235 / 0.05);
+
+  --kind-topic: #a9b6b1;
+  --kind-decision: #4cc38a;
+  --kind-action: #f0a04b;
+  --kind-question: #78aeef;
+  --kind-risk: #f2766b;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+}
+
+/* Narrow windows: tighter gaps (§4) */
+@media (max-width: 720px) {
+  :root {
+    --gap: 8px;
   }
 }
 
@@ -79,9 +198,11 @@
 @media (pointer: coarse) {
   :root {
     --text-title: 1.25rem; /* 20px */
-    --text-body: 1.0625rem; /* 17px */
-    --text-label: 0.9375rem; /* 15px */
+    --text-body: 1rem; /* 16px */
+    --text-label: 0.875rem; /* 14px */
     --text-meta: 0.8125rem; /* 13px */
+    --text-figure: 1.375rem; /* 22px */
+    --label-px: 13;
     --target: 44px;
   }
 }
