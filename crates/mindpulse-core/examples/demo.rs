@@ -55,15 +55,18 @@ fn main() {
             println!("{}", serde_json::to_string(&frame).expect("frame serialises"));
             continue;
         }
-        let c = &frame.chunk;
-        println!(
-            "[{:02}:{:02}.{:03}] {}: {}",
-            c.t_ms / 60_000,
-            c.t_ms / 1000 % 60,
-            c.t_ms % 1000,
-            c.speaker,
-            c.text
-        );
+        // A frame without a chunk carries decay from a silent stretch.
+        match &frame.chunk {
+            Some(c) => println!(
+                "[{:02}:{:02}.{:03}] {}: {}",
+                c.t_ms / 60_000,
+                c.t_ms / 1000 % 60,
+                c.t_ms % 1000,
+                c.speaker,
+                c.text
+            ),
+            None => println!("(silence)"),
+        }
         for event in &frame.events {
             let name = match event {
                 GraphEvent::NodeSpawn { .. } => "NodeSpawn",

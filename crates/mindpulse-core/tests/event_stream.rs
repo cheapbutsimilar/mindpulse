@@ -7,7 +7,8 @@ use std::time::Duration;
 use mindpulse_core::session::collect_frames;
 use mindpulse_core::stt::{Pace, SimulatedMeeting};
 use mindpulse_core::{
-    ClusterInfo, Edge, EngineConfig, Frame, GraphEngine, GraphEvent, GraphSnapshot, Node, Session,
+    Availability, ChunkSink, ClusterInfo, Control, Edge, EngineConfig, Frame, GraphEngine, GraphEvent,
+    GraphSnapshot, Node, Session, SttError, SttSource, TranscriptChunk,
 };
 
 fn demo_frames() -> Vec<Frame> {
@@ -309,6 +310,109 @@ fn pause_holds_the_stream_and_resume_continues_it() {
         .expect("frame after resume");
     session.stop().unwrap();
     assert!(frames.iter().count() < 1000);
+}
+
+/// Says one sentence, then stays silent until stopped, like a microphone in
+/// a quiet room.
+struct OneSentenceThenSilence;
+
+impl SttSource for OneSentenceThenSilence {
+    fn id(&self) -> &'static str {
+        "one-sentence"
+    }
+
+    fn availability(&self) -> Availability {
+        Availability::Ready
+    }
+
+    fn run(&mut self, sink: &mut dyn ChunkSink, control: &Control) -> Result<(), SttError> {
+        sink.push(TranscriptChunk {
+            id: 1,
+            t_ms: 1_000,
+            speaker: "지현".into(),
+            text: "온보딩 화면".into(),
+            confidence: 0.9,
+        });
+        while control.sleep(Duration::from_millis(10)) {}
+        Ok(())
+    }
+}
+
+fn fast_decay(decay_after_ms: u64) -> EngineConfig {
+    EngineConfig {
+        decay_interval_ms: 20,
+        decay_after_ms,
+        ..EngineConfig::default()
+    }
+}
+
+#[test]
+fn silence_decays_and_prunes_nodes_without_new_chunks() {
+    let (session, frames) = Session::spawn_with_tick(
+        Box::new(OneSentenceThenSilence),
+        fast_decay(60),
+        Duration::from_millis(10),
+    );
+    let first = frames
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the chunk frame");
+    assert!(first.chunk.is_some());
+    let spawned = first
+        .events
+        .iter()
+        .filter(|e| matches!(e, GraphEvent::NodeSpawn { .. }))
+        .count();
+    assert!(spawned > 0);
+
+    // No more chunks will come. Decay and prune must arrive anyway.
+    let (mut decays, mut prunes) = (0, 0);
+    while prunes < spawned {
+        let frame = frames
+            .recv_timeout(Duration::from_secs(5))
+            .expect("silence must keep producing decay frames until every node is pruned");
+        assert!(frame.chunk.is_none(), "the source said nothing more");
+        assert!(!frame.events.is_empty(), "empty ticks are not sent");
+        for event in &frame.events {
+            match event {
+                GraphEvent::Decay { t_ms, .. } => {
+                    assert!(*t_ms > 1_000);
+                    decays += 1;
+                }
+                GraphEvent::Prune { .. } => prunes += 1,
+                _ => {}
+            }
+        }
+    }
+    assert!(decays > 0);
+    assert!(session.snapshot().nodes.is_empty());
+    session.stop().unwrap();
+}
+
+#[test]
+fn the_silence_clock_stops_while_paused() {
+    let (session, frames) = Session::spawn_with_tick(
+        Box::new(OneSentenceThenSilence),
+        fast_decay(400),
+        Duration::from_millis(10),
+    );
+    frames
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the chunk frame");
+    session.pause();
+    let before = session.snapshot();
+    assert!(!before.nodes.is_empty());
+
+    // Well past decay_after_ms of wall time, but none of it counts.
+    std::thread::sleep(Duration::from_millis(900));
+    assert!(frames.try_recv().is_err(), "the graph decayed while paused");
+    assert_eq!(session.snapshot(), before);
+
+    session.resume();
+    let frame = frames
+        .recv_timeout(Duration::from_secs(5))
+        .expect("decay after resume");
+    assert!(frame.chunk.is_none());
+    session.stop().unwrap();
 }
 
 #[test]
