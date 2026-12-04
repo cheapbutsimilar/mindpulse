@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef } from "react";
 import { type Utterance, formatClock, groupUtterances } from "../state/session";
 import type { TranscriptChunk } from "../types";
 
@@ -53,13 +53,12 @@ const UtteranceRow = memo(function UtteranceRow({
       </div>
       <p className="utterance-text">
         {utterance.chunks.map((chunk) => (
-          <span
-            key={chunk.id}
-            data-chunk={chunk.id}
-            className={highlighted.has(chunk.id) ? "chunk chunk-ref" : "chunk"}
-          >
-            {markQuery(chunk.text, query)}{" "}
-          </span>
+          // The space sits outside the span so the underline ends with the word.
+          <Fragment key={chunk.id}>
+            <span data-chunk={chunk.id} className={highlighted.has(chunk.id) ? "chunk chunk-ref" : "chunk"}>
+              {markQuery(chunk.text.trim(), query)}
+            </span>{" "}
+          </Fragment>
         ))}
       </p>
     </li>
