@@ -84,7 +84,7 @@ Verified by running it:
 
 - Core engine, simulator and tests on Linux.
 - The Tauri desktop app on Linux (WebKitGTK under Xvfb; the screenshot above).
-- The browser preview in Chromium, including dark mode and a phone-sized viewport.
+- The browser preview in Chromium, including light and dark themes (the top-bar button cycles auto, light, dark) and a phone-sized viewport.
 - `cargo check` on macOS and Windows in CI.
 
 Interface only, disabled by default:
