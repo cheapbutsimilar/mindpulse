@@ -183,7 +183,7 @@ impl Default for EngineConfig {
             relate_threshold: 0.25,
             merge_threshold: 0.5,
             link_window_ms: 4_000,
-            link_fanout: 2,
+            link_fanout: 1,
             cluster_join_weight: 2.0,
             split_mentions: 5,
             split_max_children: 3,
